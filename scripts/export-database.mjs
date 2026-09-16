@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 /**
- * Експорт повної бази даних Firestore проекту auto-baza у файл JSON.
- * Працює автономно на чистому Node.js без додаткових залежностей.
+ * Export full Firestore database of auto-baza project to a JSON file.
+ * Runs standalone on pure Node.js without additional dependencies.
  */
 
 import fs from 'node:fs';
@@ -13,7 +13,7 @@ const PROJECT_ID = 'auto-baza';
 const DATABASE_URL = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents`;
 
 /**
- * Форматування дати у формат YYYYMMDDHHmmss (наприклад, 20260912180500)
+ * Format date to YYYYMMDDHHmmss format (e.g., 20260912180500)
  */
 function getFormattedTimestamp(date = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
@@ -27,15 +27,15 @@ function getFormattedTimestamp(date = new Date()) {
 }
 
 /**
- * Отримання OAuth2 access token через збережену сесію Firebase CLI
+ * Obtain OAuth2 access token via stored Firebase CLI session
  */
 async function getAccessToken() {
   const configPath = path.join(os.homedir(), '.config', 'configstore', 'firebase-tools.json');
   
   if (!fs.existsSync(configPath)) {
     throw new Error(
-      `Файл конфігурації Firebase CLI не знайдено за шляхом: ${configPath}.\n` +
-      `Будь ласка, виконайте в консолі: npx firebase-tools login`
+      `Firebase CLI configuration file not found at: ${configPath}.\n` +
+      `Please run in terminal: npx firebase-tools login`
     );
   }
 
@@ -43,18 +43,18 @@ async function getAccessToken() {
   try {
     config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
   } catch (err) {
-    throw new Error(`Не вдалося прочитати ${configPath}: ${err.message}`);
+    throw new Error(`Failed to read ${configPath}: ${err.message}`);
   }
 
   const refreshToken = config.tokens?.refresh_token;
   if (!refreshToken) {
-    throw new Error(`У ${configPath} відсутній refresh_token. Виконайте: npx firebase-tools login`);
+    throw new Error(`Missing refresh_token in ${configPath}. Please run: npx firebase-tools login`);
   }
 
-  const userEmail = config.user?.email || 'користувач Firebase';
-  process.stdout.write(`🔑 Авторизація через Firebase CLI (${userEmail})...\n`);
+  const userEmail = config.user?.email || 'Firebase user';
+  process.stdout.write(`🔑 Authenticating via Firebase CLI (${userEmail})...\n`);
 
-  // Оновлюємо токен через офіційний OAuth endpoint Google
+  // Refresh token via official Google OAuth endpoint
   const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -68,7 +68,7 @@ async function getAccessToken() {
 
   if (!tokenRes.ok) {
     const errBody = await tokenRes.text();
-    throw new Error(`Помилка оновлення Google OAuth токена (${tokenRes.status}): ${errBody}`);
+    throw new Error(`Failed to refresh Google OAuth token (${tokenRes.status}): ${errBody}`);
   }
 
   const tokenData = await tokenRes.json();
@@ -76,7 +76,7 @@ async function getAccessToken() {
 }
 
 /**
- * Конвертація Firestore typed values у звичайні значення JavaScript
+ * Convert Firestore typed values to standard JavaScript values
  */
 function decodeFirestoreValue(val) {
   if (val === null || val === undefined) return null;
@@ -107,7 +107,7 @@ function decodeFirestoreFields(fields) {
 }
 
 /**
- * Виконання запитів з контрольованим пулом паралельності
+ * Execute requests with controlled concurrency pool
  */
 async function mapConcurrent(items, concurrency, fn) {
   const results = new Array(items.length);
@@ -125,7 +125,7 @@ async function mapConcurrent(items, concurrency, fn) {
 }
 
 /**
- * Отримання списку підколекцій для заданого шляху документа
+ * Retrieve list of subcollection IDs for a given document path
  */
 async function listCollectionIds(parentPath, token) {
   const url = `https://firestore.googleapis.com/v1/${parentPath}:listCollectionIds`;
@@ -147,7 +147,7 @@ async function listCollectionIds(parentPath, token) {
 }
 
 /**
- * Отримання всіх документів колекції з підтримкою пагінації
+ * Retrieve all collection documents with pagination support
  */
 async function fetchCollectionDocuments(collectionUrl, token) {
   const documents = [];
@@ -166,7 +166,7 @@ async function fetchCollectionDocuments(collectionUrl, token) {
     if (!res.ok) {
       if (res.status === 404) return [];
       const body = await res.text();
-      throw new Error(`Помилка отримання ${collectionUrl} (${res.status}): ${body}`);
+      throw new Error(`Failed to fetch ${collectionUrl} (${res.status}): ${body}`);
     }
 
     const data = await res.json();
@@ -180,7 +180,7 @@ async function fetchCollectionDocuments(collectionUrl, token) {
 }
 
 /**
- * Рекурсивне завантаження документа разом із його підколекціями
+ * Recursively fetch document along with its subcollections
  */
 async function fetchDocumentRecursive(rawDoc, token, statsCounter) {
   const docId = rawDoc.name.split('/').pop();
@@ -194,7 +194,7 @@ async function fetchDocumentRecursive(rawDoc, token, statsCounter) {
     ...fields,
   };
 
-  // Перевіряємо наявність підколекцій
+  // Check for subcollections
   const subCollectionIds = await listCollectionIds(rawDoc.name, token);
 
   if (subCollectionIds.length > 0) {
@@ -206,7 +206,7 @@ async function fetchDocumentRecursive(rawDoc, token, statsCounter) {
 
       statsCounter[subId] = (statsCounter[subId] || 0) + rawSubDocs.length;
 
-      // Рекурсивно для кожного документа підколекції
+      // Recursively process each subcollection document
       const subDocs = await mapConcurrent(rawSubDocs, 5, (item) =>
         fetchDocumentRecursive(item, token, statsCounter)
       );
@@ -219,28 +219,28 @@ async function fetchDocumentRecursive(rawDoc, token, statsCounter) {
 }
 
 /**
- * Основний процес експорту
+ * Main export process
  */
 async function main() {
   const startTime = Date.now();
   const timestamp = getFormattedTimestamp();
   
-  // Дозволяємо користувачу вказати свій шлях або назву через аргумент консолі
+  // Allow user to specify custom path or filename via CLI argument
   const customArg = process.argv[2];
 
   if (customArg === '--help' || customArg === '-h') {
     console.log(`
-Використання:
-  node scripts/export-database.mjs [назва_файлу_або_шлях]
+Usage:
+  node scripts/export-database.mjs [filename_or_path]
   npm run export-db
 
-Параметри:
-  [назва_файлу_або_шлях]  (Опціонально) Шлях або назва файлу для збереження.
-                          За замовчуванням зберігається у папку backups:
-                          backups/auto-baza-firebase-{current_time}.json,
-                          де {current_time} — у форматі YYYYMMDDHHmmss.
+Parameters:
+  [filename_or_path]  (Optional) File path or name to save the backup.
+                      Defaults to the backups directory:
+                      backups/auto-baza-firebase-{current_time}.json,
+                      where {current_time} is in YYYYMMDDHHmmss format.
 
-Приклади:
+Examples:
   node scripts/export-database.mjs
   node scripts/export-database.mjs backup-today.json
   npm run export-db
@@ -272,55 +272,55 @@ async function main() {
   const displayPath = path.relative(process.cwd(), outputPath);
 
   console.log(`\n======================================================`);
-  console.log(`🚗 Auto-Baza: Експорт бази даних Firestore`);
-  console.log(`Проект:     ${PROJECT_ID}`);
-  console.log(`Час запуску: ${new Date().toLocaleString('uk-UA')}`);
-  console.log(`Файл виводу: ${displayPath}`);
+  console.log(`🚗 Auto-Baza: Firestore Database Export`);
+  console.log(`Project:     ${PROJECT_ID}`);
+  console.log(`Start time:  ${new Date().toLocaleString('en-US')}`);
+  console.log(`Output file: ${displayPath}`);
   console.log(`======================================================\n`);
 
   const token = await getAccessToken();
-  console.log(`✅ Авторизація успішна!\n`);
+  console.log(`✅ Authentication successful!\n`);
 
-  // Отримуємо кореневі колекції
-  console.log(`🔍 Сканування кореневих колекцій...`);
+  // Fetch root collections
+  console.log(`🔍 Scanning root collections...`);
   const rootCollections = await listCollectionIds(`projects/${PROJECT_ID}/databases/(default)/documents`, token);
   
   if (rootCollections.length === 0) {
-    console.log(`⚠️ Колекцій не знайдено.`);
+    console.log(`⚠️ No collections found.`);
     return;
   }
 
-  console.log(`📦 Знайдено колекції: ${rootCollections.join(', ')}\n`);
+  console.log(`📦 Found collections: ${rootCollections.join(', ')}\n`);
 
   const databaseExport = {};
   const statsCounter = {};
 
   for (let i = 0; i < rootCollections.length; i++) {
     const colName = rootCollections[i];
-    process.stdout.write(`[${i + 1}/${rootCollections.length}] Завантаження колекції "${colName}"... `);
+    process.stdout.write(`[${i + 1}/${rootCollections.length}] Fetching collection "${colName}"... `);
 
     const collectionUrl = `${DATABASE_URL}/${colName}`;
     const rawDocs = await fetchCollectionDocuments(collectionUrl, token);
     statsCounter[colName] = rawDocs.length;
 
-    console.log(`${rawDocs.length} документів.`);
+    console.log(`${rawDocs.length} documents.`);
 
-    // Завантажуємо документи та підколекції паралельно (пул з 8 запитів)
+    // Fetch documents and subcollections concurrently (pool of 8 requests)
     const processedDocs = await mapConcurrent(rawDocs, 8, async (rawDoc, idx) => {
       if (rawDocs.length > 30 && (idx + 1) % 25 === 0) {
-        process.stdout.write(`   ⏳ Оброблено ${idx + 1} з ${rawDocs.length} документів...\r`);
+        process.stdout.write(`   ⏳ Processed ${idx + 1} of ${rawDocs.length} documents...\r`);
       }
       return fetchDocumentRecursive(rawDoc, token, statsCounter);
     });
 
     if (rawDocs.length > 30) {
-      process.stdout.write(`   ✅ Всі ${rawDocs.length} документів оброблено.                    \n`);
+      process.stdout.write(`   ✅ All ${rawDocs.length} documents processed.                    \n`);
     }
 
     databaseExport[colName] = processedDocs;
   }
 
-  // Формуємо фінальний JSON об'єкт
+  // Build final JSON payload
   const exportPayload = {
     metadata: {
       projectId: PROJECT_ID,
@@ -331,7 +331,7 @@ async function main() {
     database: databaseExport,
   };
 
-  console.log(`\n💾 Збереження у файл: ${outputPath}...`);
+  console.log(`\n💾 Saving to file: ${outputPath}...`);
   fs.writeFileSync(outputPath, JSON.stringify(exportPayload, null, 2), 'utf8');
 
   const stats = fs.statSync(outputPath);
@@ -339,11 +339,11 @@ async function main() {
   const durationSec = ((Date.now() - startTime) / 1000).toFixed(1);
 
   console.log(`\n======================================================`);
-  console.log(`🎉 ЕКСПОРТ УСПІШНО ЗАВЕРШЕНО!`);
-  console.log(`⏱ Час виконання:   ${durationSec} сек`);
-  console.log(`📁 Файл:            ${displayPath}`);
-  console.log(`📊 Розмір файлу:    ${sizeMb} МБ (${stats.size.toLocaleString()} байт)`);
-  console.log(`📈 Статистика записів:`);
+  console.log(`🎉 EXPORT COMPLETED SUCCESSFULLY!`);
+  console.log(`⏱ Duration:        ${durationSec} s`);
+  console.log(`📁 File:            ${displayPath}`);
+  console.log(`📊 File size:       ${sizeMb} MB (${stats.size.toLocaleString('en-US')} bytes)`);
+  console.log(`📈 Record statistics:`);
   for (const [name, count] of Object.entries(statsCounter)) {
     console.log(`   • ${name.padEnd(16)}: ${count}`);
   }
@@ -351,6 +351,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('\n❌ Помилка експорту:', err);
+  console.error('\n❌ Export error:', err);
   process.exit(1);
 });
