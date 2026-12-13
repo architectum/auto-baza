@@ -38,3 +38,13 @@ createRoot(document.getElementById('root')!).render(
     </AppErrorBoundary>
   </StrictMode>,
 );
+
+// PWA: service worker для офлайн-режиму. Де браузер його не підтримує або не може завантажити
+// (наприклад, вбудовані браузери), застосунок працює і без нього - помилку лише пишемо в консоль.
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((error) => {
+      console.warn('[PWA] Service worker registration failed:', error);
+    });
+  });
+}

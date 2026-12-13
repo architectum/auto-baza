@@ -12,6 +12,8 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        // Реєстрацію робить src/main.tsx з перехопленням помилки (у браузерах без підтримки SW не буде вікна помилки)
+        injectRegister: false,
         includeAssets: ['pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         workbox: {
           maximumFileSizeToCacheInBytes: 3000000,
