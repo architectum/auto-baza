@@ -9,3 +9,5 @@ coverage/
 .firebase/*.cache
 backups/
 auto-baza-firebase-*.json
+!functions/.env
+functions/lib/

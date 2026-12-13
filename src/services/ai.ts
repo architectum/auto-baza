@@ -1,46 +1,36 @@
-import { GoogleGenAI, Type } from "@google/genai";
-import { withErrorHandling, retryAsync, ServiceResult } from "../shared/lib/serviceResult";
-import { getPrompts } from "./prompts";
+import { httpsCallable } from 'firebase/functions';
+import { functions } from './firebase';
+import { withErrorHandling, ServiceResult } from '../shared/lib/serviceResult';
 
-export const PRIMARY_MODEL = "gemini-flash-latest";
-export const FALLBACK_MODEL = "gemini-3.7-flash";
+// Усі звернення до Gemini виконує callable-функція `ai` (functions/src/index.ts) через Vertex AI.
+// У браузері немає жодного ключа AI: функція перевіряє вхід користувача, розмір файлів і
+// сама робить повтори та перемикання на резервну модель.
 
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY as string });
-const aiAlt = process.env.GEMINI_API_KEY_ALT ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY_ALT }) : null;
+const aiCallable = httpsCallable<{ task: string; params: Record<string, unknown> }, unknown>(functions, 'ai', {
+  timeout: 150_000,
+});
 
-async function executeWithModelFallback(client: GoogleGenAI, params: any) {
-  const primaryModel = params.model || PRIMARY_MODEL;
-  const fallbackModel = primaryModel === FALLBACK_MODEL ? null : FALLBACK_MODEL;
-
-  try {
-    return await client.models.generateContent({
-      ...params,
-      model: primaryModel,
-    });
-  } catch (error: any) {
-    if (fallbackModel) {
-      console.warn(`[AI] Model ${primaryModel} failed, falling back to ${fallbackModel}...`, error?.message);
-      return await client.models.generateContent({
-        ...params,
-        model: fallbackModel,
-      });
-    }
-    throw error;
-  }
+async function callAi<T>(task: string, params: Record<string, unknown>): Promise<T> {
+  const result = await aiCallable({ task, params });
+  return result.data as T;
 }
 
-async function generateContentWithRetry(params: any) {
-  return retryAsync(async () => {
-    try {
-      return await executeWithModelFallback(ai, params);
-    } catch (error: any) {
-      if (aiAlt) {
-        console.warn('Primary API key failed, retrying with alternative API key...', error?.message);
-        return await executeWithModelFallback(aiAlt, params);
-      }
-      throw error;
-    }
-  }, { maxRetries: 3, delay: 1000, backoff: 2 });
+// Ліміти збігаються з серверними (functions/src/aiTasks.ts) - щоб показати зрозумілу помилку до завантаження.
+const MB = 1024 * 1024;
+const MAX_AUDIO_BYTES = 10 * MB;
+const MAX_IMAGE_BYTES = 15 * MB;
+const MAX_DIAGNOSTICS_BYTES = 20 * MB;
+const MAX_DIAGNOSTICS_FILES = 10;
+
+function base64Bytes(b64: string): number {
+  return Math.floor((b64.length * 3) / 4);
+}
+
+function ensureSize(bytes: number, maxBytes: number, lang: 'uk' | 'en') {
+  if (bytes > maxBytes) {
+    const max = Math.round(maxBytes / MB);
+    throw new Error(lang === 'en' ? `File is too large for AI analysis (max ${max} MB)` : `Файл завеликий для AI-аналізу (максимум ${max} МБ)`);
+  }
 }
 
 export function getCurrentLanguage(): 'uk' | 'en' {
@@ -60,82 +50,8 @@ export async function extractFromAudio(
 ): Promise<ServiceResult<any>> {
   return withErrorHandling(async () => {
     const lang = language || getCurrentLanguage();
-    const prompts = getPrompts(lang);
-
-    let prompt: string;
-    let schema: any;
-
-    if (context === 'car') {
-      prompt = prompts.audio.carAudioPrompt;
-      schema = {
-        type: Type.OBJECT,
-        properties: {
-          make: { type: Type.STRING },
-          model: { type: Type.STRING }
-        }
-      };
-    } else if (context === 'client') {
-      prompt = prompts.audio.clientAudioPrompt;
-      schema = {
-        type: Type.OBJECT,
-        properties: {
-          clientName: { type: Type.STRING },
-          clientPhone: { type: Type.STRING }
-        }
-      };
-    } else if (context === 'text') {
-      prompt = prompts.audio.textAudioPrompt;
-      schema = {
-        type: Type.OBJECT,
-        properties: {
-          text: { type: Type.STRING }
-        },
-        required: ['text']
-      };
-    } else {
-      const now = new Date();
-      const timeContext = prompts.formatTimeContext(now);
-      prompt = prompts.audio.historyAudioPrompt({ timeContext });
-
-      schema = {
-        type: Type.OBJECT,
-        properties: {
-          type: {
-            type: Type.STRING,
-            enum: ['problem', 'solution', 'note', 'mileage']
-          },
-          text: { type: Type.STRING },
-          runtimeMileage: { type: Type.NUMBER },
-          cost: { type: Type.NUMBER },
-          spentHours: { type: Type.NUMBER },
-        },
-        required: ['type', 'text']
-      };
-    }
-
-    const response = await generateContentWithRetry({
-      contents: [
-        {
-          inlineData: {
-            data: base64Audio,
-            mimeType: mimeType
-          }
-        },
-        {
-          text: prompt
-        }
-      ],
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: schema
-      }
-    });
-
-    try {
-      return JSON.parse(response.text || '{}');
-    } catch {
-      return {};
-    }
+    ensureSize(base64Bytes(base64Audio), MAX_AUDIO_BYTES, lang);
+    return callAi<any>('extractFromAudio', { base64: base64Audio, mimeType, context, language: lang });
   }, `extractFromAudio (${context})`);
 }
 
@@ -156,44 +72,8 @@ export async function extractFromPhoto(
 }>> {
   return withErrorHandling(async () => {
     const lang = language || getCurrentLanguage();
-    const prompts = getPrompts(lang);
-
-    const response = await generateContentWithRetry({
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              data: base64Image,
-              mimeType: mimeType
-            }
-          },
-          {
-            text: prompts.carPhoto.photoAnalysisPrompt
-          }
-        ]
-      },
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            plate: { type: Type.STRING },
-            country: { type: Type.STRING },
-            plateColor: { type: Type.STRING },
-            plateForm: { type: Type.STRING },
-            make: { type: Type.STRING },
-            model: { type: Type.STRING },
-            color: { type: Type.STRING },
-            bodyType: { type: Type.STRING }
-          }
-        }
-      }
-    });
-    try {
-      return JSON.parse(response.text || '{}');
-    } catch {
-      return {};
-    }
+    ensureSize(base64Bytes(base64Image), MAX_IMAGE_BYTES, lang);
+    return callAi('extractFromPhoto', { base64: base64Image, mimeType, language: lang });
   }, 'extractFromPhoto');
 }
 
@@ -204,24 +84,16 @@ export async function analyzeDiagnosticFiles(
 ): Promise<ServiceResult<string>> {
   return withErrorHandling(async () => {
     const lang = language || getCurrentLanguage();
-    const prompts = getPrompts(lang);
-
-    const parts: any[] = files.map(file => ({
-      inlineData: {
-        data: file.base64,
-        mimeType: file.mimeType
-      }
-    }));
-
-    parts.push({
-      text: prompts.diagnostics.analysisPrompt
+    if (files.length > MAX_DIAGNOSTICS_FILES) {
+      throw new Error(lang === 'en'
+        ? `Too many files for AI analysis (max ${MAX_DIAGNOSTICS_FILES})`
+        : `Забагато файлів для AI-аналізу (максимум ${MAX_DIAGNOSTICS_FILES})`);
+    }
+    ensureSize(files.reduce((sum, f) => sum + base64Bytes(f.base64), 0), MAX_DIAGNOSTICS_BYTES, lang);
+    return callAi<string>('analyzeDiagnosticFiles', {
+      files: files.map(f => ({ base64: f.base64, mimeType: f.mimeType })),
+      language: lang,
     });
-
-    const response = await generateContentWithRetry({
-      contents: { parts }
-    });
-
-    return response.text || prompts.diagnostics.fallbackText;
   }, 'analyzeDiagnosticFiles');
 }
 
@@ -235,26 +107,15 @@ export async function getRepairSuggestions(
 ): Promise<ServiceResult<string[]>> {
   return withErrorHandling(async () => {
     const lang = language || getCurrentLanguage();
-    const prompts = getPrompts(lang);
-    const prompt = prompts.repairSuggestions.prompt({ problem, make, model, year });
-
-    const response = await generateContentWithRetry({
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.ARRAY,
-          items: { type: Type.STRING }
-        }
-      }
-    });
-
-    try {
-      return JSON.parse(response.text || '[]');
-    } catch {
-      return [];
-    }
+    const result = await callAi<string[]>('getRepairSuggestions', { problem, make, model, year, language: lang });
+    return Array.isArray(result) ? result : [];
   }, 'getRepairSuggestions');
+}
+
+function localHistoryReasoning(count: number, lang: 'uk' | 'en'): string {
+  return lang === 'en'
+    ? `Calculated based on your previous records: found ${count} similar service entries in your history.`
+    : `Розраховано на основі ваших попередніх записів: знайдено ${count} схожих робіт у вашій історії.`;
 }
 
 // 💡 suggestCost (Step 16 - 3.7.2)
@@ -266,9 +127,8 @@ export async function suggestCost(
 ): Promise<ServiceResult<{ suggestedCost: number; reasoning: string }>> {
   return withErrorHandling(async () => {
     const lang = language || getCurrentLanguage();
-    const prompts = getPrompts(lang);
     const validSolutions = historicalSolutions.filter(s => s.cost !== undefined && s.cost > 0);
-    
+
     // Fuzzy match past solutions locally
     const words = workDescription.toLowerCase().split(/\s+/).filter(w => w.length > 3);
     const similarSolutions = validSolutions.filter(s => {
@@ -286,54 +146,22 @@ export async function suggestCost(
       } else {
         suggestedCost = Math.round((costs[mid - 1] + costs[mid]) / 2);
       }
-      
+
       return {
         suggestedCost,
-        reasoning: prompts.costEstimation.localHistoryReasoning(similarSolutions.length)
+        reasoning: localHistoryReasoning(similarSolutions.length, lang),
       };
     }
 
-    // Call Gemini if not enough local history
-    const currentCurrency = (typeof localStorage !== 'undefined' ? localStorage.getItem('app_currency') : null) || 'UAH';
-    const currName = lang === 'en'
-      ? (currentCurrency === 'USD' ? 'USD ($)' : currentCurrency === 'EUR' ? 'EUR (€)' : 'Ukrainian Hryvnia (UAH, ₴)')
-      : (currentCurrency === 'USD' ? 'доларах США (USD, $)' : currentCurrency === 'EUR' ? 'євро (EUR, €)' : 'гривнях (UAH, ₴)');
-
-    const historyContext = validSolutions.slice(0, 10).map(s => `- ${s.text}: ${s.cost} ${currentCurrency}`).join('\n');
-    const prompt = prompts.costEstimation.prompt({
+    // Call Gemini (on the server) if not enough local history
+    const currency = (typeof localStorage !== 'undefined' ? localStorage.getItem('app_currency') : null) || 'UAH';
+    return callAi<{ suggestedCost: number; reasoning: string }>('suggestCost', {
       workDescription,
       make,
-      currName,
-      historyContext: historyContext || undefined
+      currency,
+      history: validSolutions.slice(0, 10).map(s => ({ text: s.text.slice(0, 500), cost: s.cost })),
+      language: lang,
     });
-
-    const response = await generateContentWithRetry({
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            suggestedCost: { type: Type.NUMBER },
-            reasoning: { type: Type.STRING }
-          },
-          required: ['suggestedCost', 'reasoning']
-        }
-      }
-    });
-
-    try {
-      const result = JSON.parse(response.text || '{}');
-      return {
-        suggestedCost: Math.round(result.suggestedCost || 0),
-        reasoning: result.reasoning || prompts.costEstimation.defaultReasoning
-      };
-    } catch {
-      return {
-        suggestedCost: 0,
-        reasoning: prompts.costEstimation.errorReasoning
-      };
-    }
   }, 'suggestCost');
 }
 
@@ -347,46 +175,7 @@ export async function analyzeDamagePhoto(
 ): Promise<ServiceResult<{ description: string; severity: 'minor' | 'moderate' | 'severe'; estimatedParts: string[] }>> {
   return withErrorHandling(async () => {
     const lang = language || getCurrentLanguage();
-    const prompts = getPrompts(lang);
-    const prompt = prompts.damagePhoto.prompt({ make, model });
-
-    const response = await generateContentWithRetry({
-      contents: [
-        {
-          inlineData: {
-            data: photoBase64,
-            mimeType: mimeType
-          }
-        },
-        {
-          text: prompt
-        }
-      ],
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            description: { type: Type.STRING },
-            severity: { type: Type.STRING, enum: ['minor', 'moderate', 'severe'] },
-            estimatedParts: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING }
-            }
-          },
-          required: ['description', 'severity', 'estimatedParts']
-        }
-      }
-    });
-
-    try {
-      return JSON.parse(response.text || '{}');
-    } catch {
-      return {
-        description: prompts.damagePhoto.errorDescription,
-        severity: 'minor',
-        estimatedParts: []
-      };
-    }
+    ensureSize(base64Bytes(photoBase64), MAX_IMAGE_BYTES, lang);
+    return callAi('analyzeDamagePhoto', { base64: photoBase64, mimeType, make, model, language: lang });
   }, 'analyzeDamagePhoto');
 }

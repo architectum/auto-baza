@@ -13,7 +13,6 @@
     "deploy": "npm run build && firebase deploy --only hosting"
   },
   "dependencies": {
-    "@google/genai": "^1.32.0",
     "@tailwindcss/vite": "^4.1.14",
     "@types/dom-speech-recognition": "^0.0.11",
     "@vitejs/plugin-react": "^5.0.4",
@@ -22,7 +21,6 @@
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "firebase": "^12.12.1",
-    "firebase-functions": "^7.2.5",
     "jspdf": "^4.2.1",
     "motion": "^12.23.24",
     "react": "^19.0.1",
