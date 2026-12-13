@@ -3,8 +3,8 @@ import { logger } from 'firebase-functions';
 
 // Gemini через Vertex AI від імені сервісного акаунта функції: жодного API-ключа.
 // Модель і локацію можна змінити змінними середовища функції (functions/.env).
-export const PRIMARY_MODEL = process.env.AI_PRIMARY_MODEL || 'gemini-flash-latest';
-export const FALLBACK_MODEL = process.env.AI_FALLBACK_MODEL || 'gemini-3.7-flash';
+export const PRIMARY_MODEL = process.env.AI_PRIMARY_MODEL || 'gemini-3.7-flash';
+export const FALLBACK_MODEL = process.env.AI_FALLBACK_MODEL || 'gemini-3.5-flash';
 const VERTEX_LOCATION = process.env.AI_VERTEX_LOCATION || 'global';
 
 let client: GoogleGenAI | null = null;
@@ -30,7 +30,7 @@ async function executeWithModelFallback(params: GenerateParams): Promise<Generat
     return await getClient().models.generateContent({ ...params, model: primaryModel });
   } catch (error: any) {
     if (fallbackModel) {
-      logger.warn(`[AI] Model ${primaryModel} failed, falling back to ${fallbackModel}`, { message: error?.message });
+      logger.warn(`[AI] Model ${primaryModel} failed, falling back to ${fallbackModel}: ${error?.status ?? ''} ${error?.message ?? error}`);
       return await getClient().models.generateContent({ ...params, model: fallbackModel });
     }
     throw error;
@@ -52,9 +52,7 @@ async function retryAsync<T>(fn: () => Promise<T>, opts: { maxRetries: number; d
       lastError = error;
       if (attempt < opts.maxRetries) {
         const waitTime = isRateLimitError(error) ? Math.max(delay * opts.backoff, 3000) : delay;
-        logger.warn(`[AI] Attempt ${attempt} failed, retrying in ${waitTime}ms`, {
-          message: error instanceof Error ? error.message : String(error),
-        });
+        logger.warn(`[AI] Attempt ${attempt} failed, retrying in ${waitTime}ms: ${error instanceof Error ? error.message : String(error)}`);
         await new Promise((resolve) => setTimeout(resolve, waitTime));
         delay *= opts.backoff;
       }

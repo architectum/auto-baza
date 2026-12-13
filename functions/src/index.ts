@@ -41,7 +41,7 @@ export const ai = onCall(
     } catch (error) {
       if (error instanceof HttpsError) throw error;
       const message = error instanceof Error ? error.message : String(error);
-      logger.error('[AI] task failed', { task, uid: request.auth.uid, message });
+      logger.error(`[AI] task ${String(task)} failed: ${message}`, { task, uid: request.auth.uid });
       if (isRateLimitError(error)) {
         throw new HttpsError('resource-exhausted', 'AI quota exceeded, try again later');
       }
